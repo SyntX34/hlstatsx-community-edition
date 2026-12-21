@@ -121,7 +121,7 @@ impl Database {
                     message,
                     event_time,
                 } => {
-                    let msg_mode = if *team_only { "Say Team" } else { "Say" };
+                    let msg_mode: i8 = if *team_only { 2 } else { 1 };
                     sqlx::query(
                         "INSERT INTO hlstats_Events_Chat (eventTime, serverId, playerId, message_mode, message) \
                          VALUES (?, COALESCE((SELECT serverId FROM hlstats_Servers WHERE address=? AND port=? LIMIT 1), 0), \
