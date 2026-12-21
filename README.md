@@ -8,7 +8,8 @@
   - **PHP 8.3.36** or higher
   - **PHP 8.2.35** or higher
 - **MySQL / MariaDB:** version 5.7 or higher required (recommended MySQL 8.0+ / MariaDB 10.6+).
-- **Perl:** version 5.26+ for the real-time log daemon (`scripts/hlstats.pl`).
+- **Perl:** version 5.26+ for the legacy real-time log daemon (`scripts/hlstats.pl`).
+- **Rust (Optional, recommended for 40+ player servers):** cargo / rustc 1.75+ for building the high-performance Rust daemon (`scripts/rust`).
 - **.NET SDK:** version 10.0+ for building the Counter-Strike 2 SwiftlyS2 plugin (`swiftlys2/HLStatsX`).
 ---
 HLstatsX Community Edition is an open-source project licensed
@@ -28,6 +29,21 @@ Database and has a PHP web frontend.
 
 > Date format: DD.MM.YYYY
 ---
+
+### :crab: Rust Daemon (High-Performance Alternative to `hlstats.pl`)
+For busy servers (40+ players with constant events/actions), `scripts/rust` provides a memory-safe, async Rust replacement for `scripts/hlstats.pl` that uses the **same `hlstats.conf` and MySQL schema**:
+- **Async UDP ingestion & bounded queue** (`tokio`) so bursty log traffic never spikes CPU or exhausts memory.
+- **Batched MySQL transactions** (`sqlx`) instead of synchronous per-event queries.
+- **Direct slice-based log parsing** instead of chained regexes.
+- **Prebuilt binaries** for Windows (x86/x64) and Linux (x86/x64) via the **Build and Release Rust Daemon** GitHub Actions workflow.
+
+#### Quick Setup
+```bash
+cd scripts/rust
+cargo build --release
+./target/release/hlstatsx-daemon --config ../hlstats.conf
+```
+See [scripts/rust/README.md](scripts/rust/README.md) for optional config keys (`DBPoolSize`, `FlushIntervalMs`) and deployment instructions.
 
 ### :video_game: Counter-Strike 2 (SwiftlyS2) Setup, Commands & Debugging Guide
 * **[CS2 Setup, Configuration, Proxy_Key & UDP Debugging Guide (CS2.md)](CS2.md)** — Complete step-by-step instructions for Linux and Windows, including `config.toml`, Web Admin `SWIFTLYS2` & `Proxy_Key` configuration, `systemd` / `journalctl` service setup, and `tcpdump` / PowerShell UDP packet verification.

@@ -1,0 +1,233 @@
+name: Build and Release Rust Daemon
+
+on:
+  push:
+    branches: [ main, master, cs2 ]
+    paths:
+      - "scripts/rust/**"
+      - ".github/workflows/rust-daemon-release.yml"
+  pull_request:
+    branches: [ main, master, cs2 ]
+    paths:
+      - "scripts/rust/**"
+      - ".github/workflows/rust-daemon-release.yml"
+  workflow_dispatch:
+    inputs:
+      custom_tag:
+        description: "Optional custom release tag override"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            bin_name: hlstatsx-daemon.exe
+          - name: windows-x86
+            os: windows-latest
+            target: i686-pc-windows-msvc
+            bin_name: hlstatsx-daemon.exe
+          - name: linux-x86_64
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            bin_name: hlstatsx-daemon
+          - name: linux-x86
+            os: ubuntu-latest
+            target: i686-unknown-linux-gnu
+            bin_name: hlstatsx-daemon
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Read version from Cargo.toml
+        id: ver
+        shell: bash
+        run: |
+          VER=$(grep -m1 '^version = ' scripts/rust/Cargo.toml | sed -E 's/version = "([^"]+)"/\1/')
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "Detected version: $VER"
+
+      - name: Install Linux 32-bit cross-compile dependencies
+        if: matrix.target == 'i686-unknown-linux-gnu'
+        run: |
+          sudo dpkg --add-architecture i386
+          sudo apt-get update
+          sudo apt-get install -y gcc-multilib libc6-dev-i386
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Build (Release)
+        working-directory: scripts/rust
+        run: cargo build --release --target ${{ matrix.target }}
+
+      - name: Package Windows (zip)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.ver.outputs.version }}"
+          $name = "${{ matrix.name }}"
+          $stage = "dist/stage-$name"
+          $out = "dist/out-$name"
+          New-Item -ItemType Directory -Force -Path $stage, $out | Out-Null
+
+          Copy-Item "scripts/rust/target/${{ matrix.target }}/release/${{ matrix.bin_name }}" -Destination $stage -Force
+          Copy-Item "scripts/hlstats.conf" -Destination $stage -Force
+
+          Compress-Archive -Path "$stage\*" -DestinationPath "$out\hlstatsx-daemon-v$ver-$name.zip" -Force
+
+      - name: Package Linux (tar.gz)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          VER="${{ steps.ver.outputs.version }}"
+          NAME="${{ matrix.name }}"
+          mkdir -p "dist/stage-${NAME}" "dist/out-${NAME}"
+
+          cp "scripts/rust/target/${{ matrix.target }}/release/${{ matrix.bin_name }}" "dist/stage-${NAME}/"
+          cp "scripts/hlstats.conf" "dist/stage-${NAME}/"
+          tar -czf "dist/out-${NAME}/hlstatsx-daemon-v${VER}-${NAME}.tar.gz" -C "dist/stage-${NAME}" .
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.name }}
+          path: dist/out-*/*
+
+  release:
+    name: Create GitHub Release
+    if: github.event_name == 'workflow_dispatch'
+    needs: build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Read version from Cargo.toml
+        id: ver
+        shell: bash
+        run: |
+          VER=$(grep -m1 '^version = ' scripts/rust/Cargo.toml | sed -E 's/version = "([^"]+)"/\1/')
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: downloaded_artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256 checksums
+        shell: bash
+        run: |
+          mkdir -p release_assets
+          find downloaded_artifacts -type f -exec cp {} release_assets/ \;
+          cd release_assets
+          for f in *; do
+            [ -f "$f" ] && sha256sum "$f" > "${f}.sha256"
+          done
+          ls -la
+
+      - name: Determine Release Tag
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION="${{ steps.ver.outputs.version }}"
+          if [ -n "${{ github.event.inputs.custom_tag }}" ]; then
+            TAG="${{ github.event.inputs.custom_tag }}"
+            IS_PRERELEASE="false"
+          else
+            BASE="rust-v${VERSION}"
+            TAG="$BASE"
+            BUILD=1
+            while gh release view "$TAG" >/dev/null 2>&1; do
+              BUILD=$((BUILD + 1))
+              TAG="${BASE}-prerelease.${BUILD}"
+            done
+            IS_PRERELEASE=$([ "$BUILD" -gt 1 ] && echo "true" || echo "false")
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$IS_PRERELEASE" >> "$GITHUB_OUTPUT"
+
+      - name: Generate Release Notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION="${{ steps.ver.outputs.version }}"
+          TAG="${{ steps.tag.outputs.tag }}"
+          REPO="${{ github.repository }}"
+          PREV_TAG=$(git describe --tags --abbrev=0 2>/dev/null || true)
+
+          {
+            echo "# HLstatsX:CE Rust Daemon $VERSION"
+            echo
+            echo "> **Repository:** \`$REPO\`"
+            echo "> **Version:** \`$VERSION\`"
+            echo "> **Release Tag:** \`$TAG\`"
+            echo
+            echo "---"
+            echo
+            echo "| Commit | Change Description | Author |"
+            echo "| :---: | :--- | :--- |"
+
+            if [ -n "$PREV_TAG" ]; then
+              gh api "repos/$REPO/compare/$PREV_TAG...HEAD" \
+                --jq '.commits[] |
+                  "| [`" + (.sha[0:7]) + "`](https://github.com/'"$REPO"'/commit/" + .sha + ") | " + (.commit.message | split("\n")[0] | gsub("\\|"; "\\|")) + " | **@" + (.author.login // .commit.author.name) + "** |"'
+            else
+              gh api "repos/$REPO/commits" \
+                --paginate \
+                --jq '.[] |
+                  "| [`" + (.sha[0:7]) + "`](https://github.com/'"$REPO"'/commit/" + .sha + ") | " + (.commit.message | split("\n")[0] | gsub("\\|"; "\\|")) + " | **@" + (.author.login // .commit.author.name) + "** |"'
+            fi
+
+            echo
+            echo "---"
+            echo
+            echo "## Downloads"
+            echo
+            for FILE in release_assets/*; do
+              echo "- **$(basename "$FILE")**"
+            done
+
+            if [ -n "$PREV_TAG" ]; then
+              echo
+              echo "---"
+              echo
+              echo "## Full Changelog"
+              echo
+              echo "Compare changes: https://github.com/$REPO/compare/$PREV_TAG...$TAG"
+            fi
+          } > /tmp/release_notes.md
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.tag.outputs.tag }}"
+          VERSION="${{ steps.ver.outputs.version }}"
+          PRERELEASE="${{ steps.tag.outputs.prerelease }}"
+          ARGS=""
+          if [ "$PRERELEASE" = "true" ]; then
+            ARGS="--prerelease"
+          fi
+          gh release create "$TAG" release_assets/* \
+            --title "HLstatsX:CE Rust Daemon v${VERSION}" \
+            --notes-file /tmp/release_notes.md \
+            $ARGS
