@@ -12,15 +12,24 @@ pub fn unix_timestamp() -> i64 {
 }
 
 /*
- * Normalize SteamID formats used across HL1, Source, and CS2.
+ * Normalize SteamID formats used across HL1, Source, and CS2 into the
+ * HLstatsX database format ("0:Y:Z" or "1:Y:Z").
  */
 pub fn normalize_uniqueid(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.eq_ignore_ascii_case("BOT") || trimmed.starts_with("BOT:") {
         return "BOT".to_string();
     }
+    /* SteamID3 format used by CS2: [U:1:1220944499] -> 1:Y:Z (or 0:Y:Z) */
+    if let Some(inner) = trimmed.strip_prefix("[U:1:").and_then(|s| s.strip_suffix(']')) {
+        if let Ok(account_id) = inner.parse::<u64>() {
+            let y = account_id % 2;
+            let z = account_id / 2;
+            return format!("0:{}:{}", y, z);
+        }
+    }
     if let Some(rest) = trimmed.strip_prefix("STEAM_") {
-        return format!("STEAM_{}", rest);
+        return rest.to_string();
     }
     trimmed.to_string()
 }

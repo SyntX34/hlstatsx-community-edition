@@ -193,10 +193,10 @@ async fn main() {
                                 let game_port = srv.port;
                                 let plugin_port = srv.plugin_port;
                                 let rcon_pass = srv.rcon_pass.clone();
-                                let uid = player.unique_id.to_string();
+                                let uid = utils::normalize_uniqueid(player.unique_id);
                                 let userid = player.user_id;
                                 let msg = trimmed.to_string();
-                                info!("Command from {} ({}): {}", player.name, uid, msg);
+                                info!("Command from {} ({} -> {}): {}", player.name, player.unique_id, uid, msg);
                                 tokio::spawn(async move {
                                     if let Some(reply) = commands::handle_chat_command(&pool, &game, &uid, &msg).await {
                                         info!("Sending reply to {} ({}): {}", userid, ip, reply);

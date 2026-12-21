@@ -16,9 +16,10 @@ pub async fn send_player_reply(
     userid: u32,
     message: &str,
 ) {
-    /* Try SwiftlyS2 UDP receiver first (game_port + 1). */
+    /* Send to SwiftlyS2 UDP receiver (game_port + 1) using exact HLX_CMD format. */
     let udp_target = format!("{}:{}", server_ip, plugin_port);
-    let payload = format!("HLX_CMD:psay|{}|{}\n", userid, message.replace('\n', " "));
+    let escaped = message.replace('\n', " ").replace('"', "'");
+    let payload = format!("HLX_CMD hlx_sm_psay \"{}\" \"{}\"", userid, escaped);
 
     if let Ok(sock) = UdpSocket::bind("0.0.0.0:0").await {
         if let Err(e) = sock.send_to(payload.as_bytes(), &udp_target).await {
