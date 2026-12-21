@@ -172,28 +172,66 @@ async fn main() {
 
                 let event = parse_log_line(body);
 
+                let srv_key = if servers.contains_key(&src) {
+                    Some(src)
+                } else {
+                    servers
+                        .keys()
+                        .find(|k| k.ip() == src.ip())
+                        .copied()
+                        .or_else(|| if servers.len() == 1 { servers.keys().next().copied() } else { None })
+                };
+
                 if let parser::LogEvent::Chat { ref player, ref message, .. } = event {
-                    if message.starts_with('!') || message.starts_with('/') {
-                        if let Some(srv) = servers.get(&src) {
-                            let pool = cmd_pool.clone();
-                            let game = srv.game.clone();
+                    let trimmed = message.trim();
+                    if trimmed.starts_with('!') || trimmed.starts_with('/') {
+                        if let Some(k) = srv_key {
+                            if let Some(srv) = servers.get(&k) {
+                                let pool = cmd_pool.clone();
+                                let game = srv.game.clone();
+                                let ip = srv.address.clone();
+                                let game_port = srv.port;
+                                let plugin_port = srv.plugin_port;
+                                let rcon_pass = srv.rcon_pass.clone();
+                                let uid = player.unique_id.to_string();
+                                let userid = player.user_id;
+                                let msg = trimmed.to_string();
+                                info!("Command from {} ({}): {}", player.name, uid, msg);
+                                tokio::spawn(async move {
+                                    if let Some(reply) = commands::handle_chat_command(&pool, &game, &uid, &msg).await {
+                                        info!("Sending reply to {} ({}): {}", userid, ip, reply);
+                                        commands::dispatch::send_player_reply(&ip, game_port, plugin_port, &rcon_pass, userid, &reply).await;
+                                    }
+                                });
+                            }
+                        } else {
+                            warn!("No matching server for UDP packet from {}", src);
+                        }
+                    }
+                } else if let parser::LogEvent::Kill { ref attacker, ref victim, weapon, headshot } = event {
+                    if let Some(k) = srv_key {
+                        if let Some(srv) = servers.get(&k) {
                             let ip = srv.address.clone();
                             let game_port = srv.port;
                             let plugin_port = srv.plugin_port;
                             let rcon_pass = srv.rcon_pass.clone();
-                            let uid = player.unique_id.to_string();
-                            let userid = player.user_id;
-                            let msg = message.to_string();
+                            let a_id = attacker.user_id;
+                            let v_id = victim.user_id;
+                            let a_name = attacker.name.to_string();
+                            let v_name = victim.name.to_string();
+                            let w = weapon.to_string();
+                            let hs_tag = if headshot { " [HS]" } else { "" };
                             tokio::spawn(async move {
-                                if let Some(reply) = commands::handle_chat_command(&pool, &game, &uid, &msg).await {
-                                    commands::dispatch::send_player_reply(&ip, game_port, plugin_port, &rcon_pass, userid, &reply).await;
-                                }
+                                let msg = format!("Killed {} with {}{}", v_name, w, hs_tag);
+                                commands::dispatch::send_player_reply(&ip, game_port, plugin_port, &rcon_pass, a_id, &msg).await;
+                                let v_msg = format!("Killed by {} with {}{}", a_name, w, hs_tag);
+                                commands::dispatch::send_player_reply(&ip, game_port, plugin_port, &rcon_pass, v_id, &v_msg).await;
                             });
                         }
                     }
                 }
 
-                let srv = servers.get_mut(&src);
+                let srv = srv_key.and_then(|k| servers.get_mut(&k));
 
                 if let Some(ev) = handle_event(src, srv, event) {
                     if let Err(e) = tx.try_send(ev) {
